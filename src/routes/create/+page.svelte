@@ -3,19 +3,34 @@
   import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
   import { db } from '$lib/firebase';
 
-  // 🔐 Auth store (already in your project)
+  // 🔐 Auth (read-only; no anonymous auto-creation)
   import { currentUser, authReady } from '$lib/stores/auth';
 
+  // ---- Local state ----
   let groupInputs: string[][] = [[], [], [], []];
   let groupDescriptions: string[] = ['', '', '', ''];
   let title = '';
-  let author = '';            // used only when not signed in
+  let authorInput = ''; // visible and editable; prefilled from account if available
   let error = '';
   let isSubmitting = false;
 
-  // ——— inputs ———
+  // Prefer email (clear identity) then displayName
+  function preferEmailOrName() {
+    const u = $currentUser;
+    if (!u) return '';
+    const email = (u.email ?? '').trim();
+    if (email) return email;
+    const name = (u.displayName ?? '').trim();
+    return name || '';
+  }
+
+  // Prefill author when auth is ready or user changes, but don't overwrite user input
+  $: if ($authReady && $currentUser && !authorInput) {
+    authorInput = preferEmailOrName();
+  }
+
+  // ---- form helpers ----
   function updateWord(groupIndex: number, wordIndex: number, value: string) {
-    // normalize multiple spaces
     groupInputs[groupIndex][wordIndex] = value.replace(/\s+/g, ' ');
   }
   function updateDescription(groupIndex: number, value: string) {
@@ -28,7 +43,6 @@
       error = 'All 16 words must be filled before shuffling.';
       return;
     }
-
     error = '';
     const shuffled = [...allWords].sort(() => Math.random() - 0.5);
     groupInputs = [];
@@ -39,31 +53,16 @@
     groupInputs = [[], [], [], []];
     groupDescriptions = ['', '', '', ''];
     title = '';
-    author = '';
+    authorInput = '';
     error = '';
   }
 
-  // Derive the author to save:
-  // - If signed in: displayName (or email prefix) is used
-  // - If not signed in: fall back to the manual author field
-  function deriveSignedInName(): string {
-    const u = $currentUser;
-    if (!u) return '';
-    const name = (u.displayName ?? '').trim();
-    if (name) return name;
-    const email = (u.email ?? '').trim();
-    if (email) return email.split('@')[0] || '';
-    return '';
-  }
-
-  $: autoAuthor = deriveSignedInName(); // reactive
-  $: authorToSave = autoAuthor || author.trim();
-
+  // ---- submit ----
   async function submitPuzzle() {
-    // normalize and validate
     const normalizedGroups = groupInputs.map((g) => g.map((w) => (w ?? '').trim()));
     const normalizedDescs = groupDescriptions.map((d) => (d ?? '').trim());
     const normalizedTitle = title.trim();
+    const authorToSave = (authorInput || preferEmailOrName()).trim();
 
     const groupsAreValid =
       normalizedGroups.length === 4 &&
@@ -85,26 +84,26 @@
     error = '';
     isSubmitting = true;
 
-    // ✅ Save groups as string[][] (no nested objects)
-    const payload: any = {
-      title: normalizedTitle || '(untitled)',
-      author: authorToSave,
-      groups: normalizedGroups,        // string[][]
-      descriptions: normalizedDescs,
-      createdAt: serverTimestamp()
-    };
-
-    // Optional: persist who created it
-    if ($currentUser?.uid) {
-      payload.createdBy = $currentUser.uid;
-    }
-
     try {
+      // ✅ Firestore-safe payload (no nested arrays)
+      const payload: any = {
+        title: normalizedTitle || '(untitled)',
+        author: authorToSave,
+        groups: normalizedGroups.map((words) => ({ words })), // [{ words: [...] }]
+        descriptions: normalizedDescs,
+        createdAt: serverTimestamp()
+      };
+
+      // Add creator metadata if signed in
+      if ($currentUser?.uid) {
+        payload.createdBy = $currentUser.uid;
+      }
+
       const ref = await addDoc(collection(db, 'puzzles'), payload);
       goto('/?custom=1&id=' + ref.id);
     } catch (e) {
       console.error('Error saving puzzle:', e);
-      error = 'Failed to save puzzle. Is your emulator running and rules open?';
+      error = 'Failed to save puzzle. Check Firestore rules and that you are signed in.';
     } finally {
       isSubmitting = false;
     }
@@ -122,20 +121,15 @@
     bind:value={title}
   />
 
-  {#if $authReady && $currentUser}
-    <!-- Signed in: use display name (or email prefix); hide manual input -->
-    <div class="mb-2 text-sm text-slate-700">
-      <span class="font-semibold">Author:</span> {autoAuthor || '(anonymous)'}
-      <span class="ml-2 text-slate-500"></span>
-    </div>
-  {:else}
-    <!-- Not signed in: let the user type an author -->
+  <!-- Author: always visible and editable; prefilled when signed in -->
+  <div class="mb-2">
+    <label class="block text-sm font-medium text-slate-700 mb-1">Author</label>
     <input
-      class="border p-2 mb-2 w-full"
-      placeholder="Author"
-      bind:value={author}
+      class="border p-2 w-full"
+      placeholder={$authReady && $currentUser ? '(auto-filled — you can edit)' : 'Type your name'}
+      bind:value={authorInput}
     />
-  {/if}
+  </div>
 
   {#each [0, 1, 2, 3] as groupIndex}
     <div class="mb-6 border p-3 rounded">
@@ -186,5 +180,3 @@
     </button>
   </div>
 </main>
-
-

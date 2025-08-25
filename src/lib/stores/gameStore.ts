@@ -1,3 +1,5 @@
+//src\lib\stores\gamestore.ts
+
 import { writable, type Writable } from 'svelte/store';
 
 /** ===== Stores ===== **/

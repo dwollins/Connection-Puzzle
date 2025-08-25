@@ -1,63 +1,57 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
   import GameBoard from '$lib/components/GameBoard.svelte';
   import AuthButtons from '$lib/components/AuthButtons.svelte';
+  import LeftDrawer from '$lib/components/LeftDrawer.svelte';
+  import CompletedRunsSync from '$lib/components/CompletedRunsSync.svelte';
 
   import { db } from '$lib/firebase';
   import { collection, getDocs, query, orderBy, limit, doc, getDoc } from 'firebase/firestore';
 
-  // -------- Types --------
-  type SavedState = {
-    ts: number;
-    title?: string;
-    run?: { completed?: boolean; title?: string };
-  };
-
-  type LocalRow = { id: string; when: number; title: string };
-
-  type PuzzleMeta = {
-    id: string;
-    title: string;
-    author?: string;
-    createdAt?: any;
-  };
+  import type { SavedState, LocalRow, PuzzleMeta, MergedRow } from '$lib/types';
+  import { mergeLists } from '$lib/utils/mergePuzzles';
 
   // -------- State --------
   let lastId: string | null = null;
+
+  // Local-only buckets
   let inProgressLocal: LocalRow[] = [];
-  let completedLocal: LocalRow[] = [];
+  let completedLocal: LocalRow[] = [];   // kept in sync by CompletedRunsSync
   let recentRemote: PuzzleMeta[] = [];
   let loadErr = '';
 
-  // “Now playing” info (shown when URL has ?id=...)
+  let mergedRecent: MergedRow[] = [];
+  let mergedCompleted: MergedRow[] = [];
+
   let playingId: string | null = null;
   let playingTitle = '';
   let playingAuthor = '';
 
-  // -------- Hard navigation helper (bypasses any SPA interception) --------
+  // Drawer visibility + section collapse states
+  let drawerOpen = true;          // default open
+  let collapsedCreate = true;
+  let collapsedRecent = true;
+  let collapsedCompleted = true;
+
+  // -------- Navigation helpers --------
   function hardNav(href: string) {
     window.location.assign(href);
   }
-
   function resumeId(id: string) {
     hardNav(`/?custom=1&id=${encodeURIComponent(id)}`);
   }
 
-  function startFreshId(id: string) {
-    hardNav(`/?custom=1&id=${encodeURIComponent(id)}&fresh=1`);
+  // -------- Tutorial detection helper (title rule) --------
+  function isTutorialTitle(t: string | undefined) {
+    return (t ?? '').trim().toLowerCase().startsWith('tutorial:');
   }
 
-  function resumeLast() {
-    if (lastId) resumeId(lastId);
-  }
-
-  // -------- Local storage scanning (resume lists) --------
+  // -------- Local scanning (in-progress from localStorage) --------
   function scanLocal() {
     inProgressLocal = [];
-    completedLocal = [];
-    lastId = null;
-
+    // keep whatever cloud populated for completedLocal
     let latest = 0;
+    lastId = null;
 
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
@@ -82,9 +76,8 @@
 
         const row: LocalRow = { id, when: ts, title };
 
-        if (data?.run?.completed) {
-          completedLocal.push(row);
-        } else {
+        // Only track *in-progress* here; completed comes from cloud
+        if (!data?.run?.completed) {
           inProgressLocal.push(row);
         }
       } catch {
@@ -93,10 +86,9 @@
     }
 
     inProgressLocal.sort((a, b) => b.when - a.when);
-    completedLocal.sort((a, b) => b.when - a.when);
   }
 
-  // -------- Firestore (recent puzzles) --------
+  // -------- Remote recent --------
   async function loadRecentRemote() {
     try {
       const qy = query(collection(db, 'puzzles'), orderBy('createdAt', 'desc'), limit(10));
@@ -117,7 +109,40 @@
     }
   }
 
-  // -------- Playing header (title above board) --------
+  // Notes for empty states when items are hidden as tutorials
+  let completedHiddenNote = '';
+  let recentHiddenNote = '';
+
+  function rebuildMerged() {
+    // 1) Completed list: filter out tutorials
+    const tutorialCompletedCount = completedLocal.filter((r) => isTutorialTitle(r.title)).length;
+    const filteredCompletedLocal = completedLocal.filter((r) => !isTutorialTitle(r.title));
+
+    // 2) Recent list inputs (in‑progress local + remote): filter out tutorials
+    const tutorialInProgressHidden = inProgressLocal.filter((r) => isTutorialTitle(r.title)).length;
+    const filteredInProgressLocal = inProgressLocal.filter((r) => !isTutorialTitle(r.title));
+
+    const tutorialRemoteHidden = recentRemote.filter((r) => isTutorialTitle(r.title)).length;
+    const filteredRecentRemote = recentRemote.filter((r) => !isTutorialTitle(r.title));
+
+    // 3) Merge with filtered sources
+    const { recent, completed } = mergeLists(filteredInProgressLocal, filteredCompletedLocal, filteredRecentRemote);
+    mergedRecent = recent;
+    mergedCompleted = completed;
+
+    // 4) Friendly notes if lists are empty *because* tutorials were hidden
+    completedHiddenNote =
+      mergedCompleted.length === 0 && tutorialCompletedCount > 0
+        ? 'Tutorial completions are hidden'
+        : '';
+
+    recentHiddenNote =
+      mergedRecent.length === 0 && (tutorialInProgressHidden > 0 || tutorialRemoteHidden > 0)
+        ? 'Tutorial puzzles are hidden'
+        : '';
+  }
+
+  // -------- Playing header --------
   async function hydratePlayingHeaderFromUrl() {
     const params = new URLSearchParams(window.location.search);
     const id = params.get('id');
@@ -129,7 +154,6 @@
       return;
     }
 
-    // 1) Try Firestore
     try {
       const ref = doc(db, 'puzzles', id);
       const snap = await getDoc(ref);
@@ -143,7 +167,6 @@
       console.warn('[Home] Failed to fetch puzzle meta from Firestore:', e);
     }
 
-    // 2) Fallback to localStorage
     try {
       const raw = localStorage.getItem(`connections:${id}`);
       if (raw) {
@@ -159,149 +182,125 @@
     }
   }
 
+  function scrollTopNow() {
+    try { history.scrollRestoration = 'manual'; } catch {}
+    requestAnimationFrame(() => {
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    });
+  }
+
+  let pollId: number | null = null;
+
   onMount(async () => {
     scanLocal();
     await loadRecentRemote();
     await hydratePlayingHeaderFromUrl();
-    if (playingId) window.scrollTo({ top: 0, behavior: 'auto' });
+    rebuildMerged();
+
+    // keep the local in-progress fresh
+    pollId = window.setInterval(() => {
+      scanLocal();
+      rebuildMerged();
+    }, 1500);
+
+    if (playingId) scrollTopNow();
   });
+
+  onDestroy(() => {
+    if (pollId) window.clearInterval(pollId);
+  });
+
+  function onPopstate() {
+    hydratePlayingHeaderFromUrl().then(() => {
+      if (playingId) scrollTopNow();
+      scanLocal();
+      rebuildMerged();
+    });
+  }
+
+  // callback when the create form saves successfully
+  function handleSubmitted(newId: string) {
+    hardNav('/?custom=1&id=' + newId);
+  }
 </script>
 
-<main class="p-4 max-w-4xl mx-auto">
-  <h1 class="text-3xl font-bold mb-4">Connections Game</h1>
+<svelte:window
+  on:popstate={onPopstate}
+  on:focus={() => { scanLocal(); rebuildMerged(); }}
+  on:visibilitychange={() => { scanLocal(); rebuildMerged(); }}
+/>
 
-  <!-- 🔐 Sign-in / Sign-out -->
-  <div class="mb-6">
-    <AuthButtons />
+<!-- Headless sync component: keeps completedLocal in sync from Firestore -->
+<CompletedRunsSync bind:completedLocal on:changed={rebuildMerged} />
+
+<!-- Top App Bar (simple) -->
+<header class="sticky top-0 z-30 bg-white/90 backdrop-blur border-b">
+  <div class="mx-auto max-w-6xl px-4 py-3 flex items-center justify-between gap-3">
+    <h1 class="text-2xl font-bold">Connections Game</h1>
+    <div class="glass px-3 py-1.5 rounded-xl">
+      <AuthButtons />
+    </div>
   </div>
+</header>
 
-  <!-- If a puzzle is active, show it first at the top -->
-  {#if playingId}
-    <section class="mb-6" id="active-board">
-      <div class="mb-4 bg-yellow-100 border rounded p-3">
-        <div class="text-lg font-semibold">{playingTitle || '(untitled)'}</div>
-        {#if playingAuthor}
-          <div class="text-sm text-slate-700">by {playingAuthor}</div>
-        {/if}
-      </div>
-      <!-- Hide the internal banner inside GameBoard to avoid duplicates -->
-      <GameBoard showBanner={false} />
-    </section>
-  {/if}
-
-  <!-- Primary actions -->
-  <div class="flex flex-wrap items-center gap-3 mb-6">
-    <a
-      href="/create"
-      class="inline-block bg-emerald-600 text-white px-4 py-2 rounded hover:opacity-90"
-      >➕ Create New Puzzle</a
-    >
-
-    {#if lastId}
+<!-- Body: left rail with button + drawer; main content to the right -->
+<div class="flex">
+  <!-- Left rail -->
+  <div class="flex flex-col">
+    <div class="px-3 py-3">
       <button
         type="button"
-        class="bg-indigo-600 text-white px-4 py-2 rounded hover:opacity-90"
-        on:click={resumeLast}
+        class="btn btn-ghost px-3 py-2 rounded-md"
+        aria-label="Toggle drawer"
+        aria-controls="left-drawer"
+        aria-expanded={drawerOpen}
+        on:click={() => (drawerOpen = !drawerOpen)}
       >
-        ▶ Resume last puzzle
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+        </svg>
+        <span class="ml-2 font-medium">Puzzles</span>
       </button>
-    {/if}
+    </div>
 
-   
+    <LeftDrawer
+      bind:open={drawerOpen}
+      bind:collapsedCreate
+      bind:collapsedRecent
+      bind:collapsedCompleted
+      recent={mergedRecent}
+      completed={mergedCompleted}
+      recentEmptyNote={recentHiddenNote}
+      completedEmptyNote={completedHiddenNote}
+      onResume={resumeId}
+      onSubmitted={handleSubmitted}
+    />
   </div>
 
-  {#if inProgressLocal.length}
-    <section class="mb-6">
-      <h2 class="text-lg font-semibold mb-2">Continue where you left off</h2>
-      <ul class="space-y-2">
-        {#each inProgressLocal as it}
-          <li class="flex items-center justify-between border rounded p-2">
-            <span class="truncate">
-              <span class="font-medium">{it.title}</span>
-            </span>
-            <div class="flex gap-2">
-              <button
-                type="button"
-                class="px-3 py-1 rounded bg-indigo-600 text-white"
-                on:click={() => resumeId(it.id)}
-              >
-                Resume
-              </button>
-              <button
-                type="button"
-                class="px-3 py-1 rounded bg-slate-700 text-white"
-                on:click={() => startFreshId(it.id)}
-              >
-                Start fresh
-              </button>
+  <!-- Main column -->
+  <div class="flex-1">
+    <div class="mx-auto max-w-6xl px-4 py-4">
+      <main class="flex-1">
+        {#if playingId}
+          <section class="mb-6" id="active-board">
+            <div class="board-banner mb-4">
+              <div class="text-lg font-semibold">{playingTitle || '(untitled)'}</div>
+              {#if playingAuthor}
+                <div class="text-sm text-slate-700">by {playingAuthor}</div>
+              {/if}
             </div>
-          </li>
-        {/each}
-      </ul>
-    </section>
-  {/if}
-
-  {#if completedLocal.length}
-    <section class="mb-6">
-      <h2 class="text-lg font-semibold mb-2">Completed puzzles (this browser)</h2>
-      <ul class="space-y-2">
-        {#each completedLocal as it}
-          <li class="flex items-center justify-between border rounded p-2">
-            <span class="truncate">
-              <span class="font-medium">{it.title}</span>
-            </span>
-            <button
-              type="button"
-              class="px-3 py-1 rounded bg-slate-700 text-white"
-              on:click={() => startFreshId(it.id)}
-            >
-              Play again
-            </button>
-          </li>
-        {/each}
-      </ul>
-    </section>
-  {/if}
-
-  <section class="mb-6">
-    <h2 class="text-lg font-semibold mb-2">Recent puzzles</h2>
-    {#if loadErr}<p class="text-red-600 mb-2">{loadErr}</p>{/if}
-    {#if recentRemote.length === 0}
-      <p class="text-slate-500">No puzzles found yet.</p>
-    {:else}
-      <ul class="space-y-2">
-        {#each recentRemote as p}
-          <li class="flex items-center justify-between border rounded p-2">
-            <div class="truncate">
-              <div class="font-medium">{p.title || '(untitled)'}</div>
-              {#if p.author}<div class="text-sm text-slate-600">by {p.author}</div>{/if}
+            <div class="mx-auto max-w-[48rem]">
+              <GameBoard showBanner={false} />
             </div>
-            <div class="flex gap-2">
-              <button
-                type="button"
-                class="px-3 py-1 rounded bg-emerald-600 text-white"
-                on:click={() => startFreshId(p.id)}
-              >
-                Start
-              </button>
-              <button
-                type="button"
-                class="px-3 py-1 rounded bg-indigo-600 text-white"
-                on:click={() => resumeId(p.id)}
-              >
-                Resume
-              </button>
+          </section>
+        {:else}
+          <section id="demo-board">
+            <div class="mx-auto max-w-[48rem]">
+              <GameBoard showBanner={false} />
             </div>
-          </li>
-        {/each}
-      </ul>
-    {/if}
-  </section>
-
-  <!-- If NO puzzle is active, keep the demo/current board at the bottom like before -->
-  {#if !playingId}
-    <section class="mt-6" id="demo-board">
-      <GameBoard showBanner={false} />
-    </section>
-  {/if}
-</main>
+          </section>
+        {/if}
+      </main>
+    </div>
+  </div>
+</div>
