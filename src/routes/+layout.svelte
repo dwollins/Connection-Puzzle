@@ -9,6 +9,9 @@
   });
 </script>
 
-<slot />
+<div class="min-h-screen bg-gray-600">
+  <slot />
+</div>
+
 
 

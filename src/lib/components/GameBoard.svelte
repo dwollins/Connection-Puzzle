@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, onDestroy, tick } from 'svelte';
   import { page } from '$app/stores';
   import WordCard from './WordCard.svelte';
   import {
@@ -25,13 +25,38 @@
   let isCustom = false;
   let fresh = false;
   let puzzleId: string | null = null;
-  let tutorialMode = false;           // mark tutorial runs
-  let completedLatched = false;       // NEW: once true, never goes back to false for this session
-  // --- NEW: stable IDs per tile (kept in lockstep with words) ---
+  let tutorialMode = false;
+  let completedLatched = false;
+
+  // Stable IDs per tile (kept in lockstep with words)
   let wordIds: string[] = [];
 
+  // Guards
+  let myPuzzleId: string | null = null; // id for this component instance
+  let hydrating = true;                 // pause autosave until restore completes
+  let destroyed = false;                // block saves after unmount
+
+  // Mirrors (authoritative for saving)
+  let selMirror: number[] = [];
+  let foundMirror: number[][] = [];
+  let metaMirror: RunMeta | null = null;
+
+  // ---- Small coalescing scheduler for saves (prevents out-of-order/empty overwrites)
+  let saveTimer: number | null = null;
+  function scheduleSave(ms = 120) {
+    if (destroyed || hydrating || !myPuzzleId) return;
+    if (saveTimer) {
+      window.clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    saveTimer = window.setTimeout(() => {
+      saveTimer = null;
+      console.debug('[GB:scheduleSave→flushNow]', { myPuzzleId, selMirror, foundMirror, metaMirror }); // 🔎
+      flushNow();               // only the latest state is written
+    }, ms);
+  }
+
   function makeIds(src: string[]) {
-    // stable & unique even with duplicate words
     return src.map((w, i) => `${w.toLowerCase()}::${i}`);
   }
 
@@ -51,13 +76,6 @@
     return ids
       .map((id) => map.get(id))
       .filter((i): i is number => typeof i === 'number' && i >= 0);
-  }
-
-  function shuffleArray<T>(array: T[]): T[] {
-    return array
-      .map((value) => ({ value, sort: Math.random() * 100000 + Math.random() }))
-      .sort((a, b) => a.sort - b.sort)
-      .map(({ value }) => value);
   }
 
   function normalizeArray(arr: string[]) {
@@ -89,50 +107,56 @@
     return params.get('id');
   }
 
-  let saveTimer: any = null;
-  function queueSave(fn: () => void, ms = 250) {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(fn, ms);
+  // Single-point save using mirrors
+  function flushNow() {
+    if (destroyed) return;
+    const id = myPuzzleId || currentPuzzleId();
+    if (!id) return;
+    const snap = snapshotFromMirrors();
+    console.debug('[GB:flushNow] saving', { id, snap }); // 🔎
+    void saveRun(id, snap);
   }
 
-  // CHANGED: compute completed with a latch; return tutorial top-level flag
-  function snapshot(): RunSnapshot & { tutorial?: boolean } {
+  // Build snapshot **from mirrors** (avoids stale $store reads)
+  function snapshotFromMirrors(): RunSnapshot & { tutorial?: boolean } {
     const completed =
-      completedLatched || !!$runMeta?.completed || ($foundIndices?.length ?? 0) >= 4; // NEW
+      completedLatched || !!metaMirror?.completed || (foundMirror?.length ?? 0) >= 4;
 
-       return {
+    return {
       run: {
-        title: $runMeta?.title ?? customTitle ?? '',
-        author: $runMeta?.author ?? customAuthor ?? '',
-        moves: $runMeta?.moves ?? 0,
+        title: metaMirror?.title ?? customTitle ?? '',
+        author: metaMirror?.author ?? customAuthor ?? '',
+        moves: metaMirror?.moves ?? 0,
         completed,
-        selectedIndices: $selectedIndices ?? [],     // keep for back-compat
-        foundIndices: $foundIndices ?? [],           // keep for back-compat
 
-        // NEW: ID-based state that survives shuffles
-        selectedIds: Array.isArray($selectedIndices)
-          ? $selectedIndices.map((i) => wordIds[i]).filter(Boolean)
+        // Back-compat
+        selectedIndices: selMirror ?? [],
+        foundIndices: foundMirror ?? [],
+
+        // ID-based (survives shuffles)
+        selectedIds: Array.isArray(selMirror)
+          ? selMirror.map((i) => wordIds[i]).filter(Boolean)
           : [],
-        foundIds: Array.isArray($foundIndices)
-          ? $foundIndices.map((grp) => (grp || []).map((i) => wordIds[i]).filter(Boolean))
+        foundIds: Array.isArray(foundMirror)
+          ? foundMirror.map((grp) => (grp || []).map((i) => wordIds[i]).filter(Boolean))
           : []
       },
       ts: Date.now(),
       tutorial: tutorialMode ? true : undefined
     };
-
   }
 
-  // CHANGED: compute the snapshot *inside* the timeout so it can’t be stale
-  $: (function autosave() {
-    const id = currentPuzzleId();
-    if (!id) return;
-    $selectedIndices, $foundIndices, $runMeta; // reactive deps
-    queueSave(() => {
-      const snap = snapshot();                 // NEW: compute at fire time
-      void saveRun(id, snap);
-    }, 250);
-  })();
+  // Live subscriptions – save on ANY change (with “skip first” guards)
+  let unsubSel: (() => void) | null = null;
+  let unsubFound: (() => void) | null = null;
+  let unsubMeta: (() => void) | null = null;
+
+  let skipSelFirst = true;
+  let skipFoundFirst = true;
+  let skipMetaFirst = true;
+
+  // Heartbeat autosave (extra safety)
+  let heartbeat: number | null = null;
 
   onMount(async () => {
     const q = $page.url.searchParams;
@@ -141,14 +165,17 @@
     puzzleId = q.get('id');
     tutorialMode = q.get('tutorial') === '1';
 
+    myPuzzleId = puzzleId;
+
     if (fresh) {
-      completedLatched = false;               // NEW: reset latch on fresh start
+      completedLatched = false;
       clearProgress();
+      console.debug('[GB:onMount] fresh start → cleared progress'); // 🔎
     }
 
-    if (isCustom && puzzleId) {
-      try {
-        const ref = doc(db, 'puzzles', puzzleId);
+    try {
+      if (isCustom && myPuzzleId) {
+        const ref = doc(db, 'puzzles', myPuzzleId);
         const snap = await getDoc(ref);
         if (snap.exists()) {
           const data = snap.data() as any;
@@ -163,27 +190,27 @@
           groupDescriptions = data.descriptions ?? [];
 
           correctGroups.set(groups);
-           // NEW: seed words + ids, then shuffle them together
+
+          // seed words + ids, then shuffle them together
           const wordsSeed = [...flat];
           const idsSeed   = makeIds(flat);
           shuffleWordsAndIds(wordsSeed, idsSeed);
           allWords.set(wordsSeed);
           wordIds = idsSeed;
 
-
-
           runMeta.set({
-            puzzleId,
+            puzzleId: myPuzzleId,
             title: customTitle,
             author: customAuthor,
             moves: 0,
-            completed: false
+            completed: false,
+            startedAt: Date.now()
           } as RunMeta);
 
-                    if (!fresh) {
-            const saved = await loadRun(puzzleId);
+          if (!fresh) {
+            const saved = await loadRun(myPuzzleId);
+            console.debug('[GB:onMount] loaded saved run', saved); // 🔎
             if (saved?.run) {
-              // NEW: prefer ID-based restore, fallback to indices (back-compat)
               const selIds = Array.isArray(saved.run.selectedIds) ? saved.run.selectedIds : [];
               const fndIds = Array.isArray(saved.run.foundIds) ? saved.run.foundIds : [];
 
@@ -201,7 +228,7 @@
               }
 
               runMeta.update((r) => ({
-                ...r,
+                ...(r ?? {}),
                 title: saved.run?.title ?? r?.title ?? customTitle ?? '',
                 author: saved.run?.author ?? r?.author ?? customAuthor ?? '',
                 moves: saved.run?.moves ?? r?.moves ?? 0,
@@ -213,21 +240,74 @@
             }
           }
 
-
           if (tutorialMode) {
             setTimeout(autoPlayTutorial, 500);
           }
         } else {
           shuffleWords();
         }
-      } catch (e) {
-        console.warn('Failed to fetch puzzle:', e);
+      } else {
         shuffleWords();
       }
-    } else {
+    } catch (e) {
+      console.warn('Failed to fetch puzzle:', e);
       shuffleWords();
+    } finally {
+      hydrating = false;
+      console.debug('[GB:onMount] hydration complete; wiring subscriptions'); // 🔎
+
+      // Wire up store subscriptions AFTER hydration; keep mirrors in sync
+      unsubSel = selectedIndices.subscribe((v) => {
+        selMirror = v;
+        if (destroyed || hydrating || !myPuzzleId) return;
+        if (skipSelFirst) { skipSelFirst = false; return; } // prevent initial empty overwrite
+        console.debug('[GB:selectedIndices]', v); // 🔎
+        scheduleSave();                // coalesced save on 1,2,3,4 selections
+      });
+
+      unsubFound = foundIndices.subscribe((v) => {
+        foundMirror = v;
+        if (destroyed || hydrating || !myPuzzleId) return;
+        if (skipFoundFirst) { skipFoundFirst = false; return; } // prevent initial empty overwrite
+        console.debug('[GB:foundIndices]', v); // 🔎
+        scheduleSave();                // coalesced save when groups are found
+      });
+
+      unsubMeta = runMeta.subscribe((v) => {
+        metaMirror = v;
+        if (destroyed || hydrating || !myPuzzleId) return;
+        if (skipMetaFirst) { skipMetaFirst = false; return; } // prevent initial empty overwrite
+        console.debug('[GB:runMeta]', v); // 🔎
+        scheduleSave();                // meta changes too
+      });
+
+      // Persist the restored/initial state once after hydration
+      flushNow();
+
+      // Heartbeat autosave each 800ms if there is anything selected or found
+      heartbeat = window.setInterval(() => {
+        if (destroyed || hydrating || !myPuzzleId) return;
+        if ((selMirror?.length ?? 0) > 0 || (foundMirror?.length ?? 0) > 0) {
+          console.debug('[GB:heartbeat] flush'); // 🔎
+          flushNow();
+        }
+      }, 800);
+
+      window.addEventListener('visibilitychange', onVis);
+      window.addEventListener('beforeunload', onUnload);
     }
   });
+
+  function onVis() {
+    if (document.hidden) {
+      console.debug('[GB:visibilitychange] hidden → flush'); // 🔎
+      flushNow();
+    }
+  }
+  function onUnload() {
+    console.debug('[GB:beforeunload] flush'); // 🔎
+    flushNow();
+  }
 
   function reshuffle() {
     const nextWords = [...$allWords];
@@ -236,39 +316,49 @@
     allWords.set(nextWords);
     wordIds = nextIds;
     selectedIndices.set([]);
+    console.debug('[GB:reshuffle] reshuffled and cleared selection'); // 🔎
+    // mirrors update via subscribe; persist reshuffle
+    scheduleSave(0);
   }
-
 
   // Validate selections and mark completion
-  $: if ($selectedIndices.length === 4) {
-    const selectedWords = $selectedIndices.map((i) => $allWords[i]);
-    const isCorrect = $correctGroups.some((g) => arraysEqualIgnoringOrder(g, selectedWords));
+  $: (async () => {
+    if (selMirror.length !== 4 || hydrating || !myPuzzleId) return;
 
-    runMeta.update((r) => ({ ...r, moves: (r?.moves ?? 0) + 1 }));
+    // Save the exact 4-card state BEFORE resolution (immediate, not coalesced)
+    console.debug('[GB:resolve-start] selectedIndices(4)=', selMirror, 'words=', selMirror.map(i => $allWords[i])); // 🔎
+    flushNow();
 
-    if (isCorrect) {
-      foundIndices.update((f) => [...f, $selectedIndices]);
-      selectedIndices.set([]);
+    try {
+      const selectedWords = selMirror.map((i) => $allWords[i]);
+      const isCorrect = $correctGroups.some((g) => arraysEqualIgnoringOrder(g, selectedWords));
 
-      const nowCompleted = $foundIndices.length + 1 >= 4;
-      if (nowCompleted) {
-        runMeta.update((r) => ({ ...r, completed: true }));
-        completedLatched = true;
+      runMeta.update((r) => ({ ...(r ?? {}), moves: (r?.moves ?? 0) + 1 }));
 
-        clearTimeout(saveTimer);  
-        
-        // NEW: lock it in
+      if (isCorrect) {
+        foundIndices.update((f) => [...f, selMirror]);
+        selectedIndices.set([]);
 
-        // Immediate final write with the *latched* snapshot
-        const id = currentPuzzleId();
-        if (id) {
-          try { void saveRun(id, snapshot()); } catch {}
+        const nowCompleted = (foundMirror.length + 1) >= 4;
+        if (nowCompleted) {
+          runMeta.update((r) => ({ ...(r ?? {}), completed: true }));
+          completedLatched = true;
         }
+        console.debug('[GB:resolve-correct] foundIndices=', $foundIndices); // 🔎
+      } else {
+        selectedIndices.set([]);
+        console.debug('[GB:resolve-wrong] cleared selection'); // 🔎
       }
-    } else {
-      selectedIndices.set([]);
+
+      // Save the post-resolution state after stores settle (immediate)
+      await tick();
+      flushNow();
+      await tick();
+      flushNow();
+    } catch (e) {
+      console.warn('[GB:resolve-error]', e);
     }
-  }
+  })();
 
   // -------- Tutorial autoplay --------
   function sleep(ms: number) { return new Promise((r) => setTimeout(r, ms)); }
@@ -290,20 +380,32 @@
       console.warn('[Tutorial] autoplay failed:', e);
     }
   }
+
+  onDestroy(() => {
+    destroyed = true;
+    if (saveTimer) window.clearTimeout(saveTimer);
+    if (unsubSel) unsubSel();
+    if (unsubFound) unsubFound();
+    if (unsubMeta) unsubMeta();
+    if (heartbeat) window.clearInterval(heartbeat);
+    window.removeEventListener('visibilitychange', onVis);
+    window.removeEventListener('beforeunload', onUnload);
+    console.debug('[GB:onDestroy] cleaned up'); // 🔎
+  });
 </script>
 
 {#if showBanner && (customTitle || customAuthor)}
-  <div class="mb-4 bg-yellow-100 p-3 rounded shadow">
+  <div class="board-banner mb-4">
     {#if customTitle}<h2 class="text-xl font-semibold">{customTitle}</h2>{/if}
     {#if customAuthor}<p class="italic text-sm text-gray-700">By {customAuthor}</p>{/if}
   </div>
 {/if}
 
 <div class="flex gap-3 mb-4">
-  <button class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700" on:click={reshuffle}>
+  <button class="btn btn-primary" on:click={reshuffle}>
     🔀 Shuffle
   </button>
-  <button class="bg-gray-700 text-white px-4 py-2 rounded hover:bg-gray-800" on:click={clearProgress}>
+  <button class="btn btn-secondary" on:click={clearProgress}>
     🧹 Clear
   </button>
 </div>
@@ -323,4 +425,14 @@
     </div>
   {/each}
 </div>
+
+
+
+
+
+
+
+
+
+
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { selectedIndices } from '$lib/stores/gameStore';
+  import { selectedIndices, selectionTouch } from '$lib/stores/gameStore';
 
   export let word: string;
   export let index: number;
@@ -14,39 +14,23 @@
       if (curr.length >= 4) return curr;
       return [...curr, index];
     });
+    // 🔹 NEW: bump the touch counter so GameBoard can flush immediately
+    selectionTouch.update((n) => n + 1);
   }
 </script>
 
-<style>
-  button {
-    padding: 0.8rem 1rem;
-    margin: 0.3rem;
-    border: 2px solid #444;
-    border-radius: 8px;
-    cursor: pointer;
-    user-select: none;
-    background-color: rgba(255, 255, 255, 0.425);
-    transition: background-color 0.2s ease;
-    width: 100%;
-  }
-  button.selected {
-    background-color: #4caf50;
-    color: white;
-  }
-  button.disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-    pointer-events: none;
-  }
-</style>
-
 <button
-  class:selected={$selectedIndices.includes(index)}
-  class:disabled={disabled}
   type="button"
+  class="tile"
+  class:is-selected={$selectedIndices.includes(index)}
+  class:is-disabled={disabled}
   disabled={disabled}
+  aria-pressed={$selectedIndices.includes(index)}
+  aria-disabled={disabled}
   on:click={toggle}
 >
   {word}
 </button>
+
+
 

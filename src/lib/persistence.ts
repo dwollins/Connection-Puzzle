@@ -16,6 +16,7 @@ export type RunSnapshot = {
     selectedIndices?: number[];
     // app-facing type; we also save this exact shape to localStorage
     foundIndices?: number[][];
+    // shuffle-safe identifiers
     selectedIds?: string[];
     foundIds?: string[][];
   };
@@ -38,7 +39,6 @@ const DRAFT_KEY = 'connections:create-draft';
 function localSaveRun(puzzleId: string, snapshot: RunSnapshot) {
   if (!browser) return;
   try {
-    // Store exactly what the app expects scanLocal() to read
     localStorage.setItem(`connections:${puzzleId}`, JSON.stringify(snapshot));
   } catch {}
 }
@@ -58,13 +58,16 @@ function localLoadRun(puzzleId: string): RunSnapshot | null {
 function localSaveDraft(draft: CreateDraft) {
   if (!browser) return;
   try {
-    localStorage.setItem(DRAFT_KEY, JSON.stringify({
-      title: draft.title ?? '',
-      author: draft.author ?? '',
-      groups: Array.isArray(draft.groups) ? draft.groups : [[], [], [], []],
-      descriptions: Array.isArray(draft.descriptions) ? draft.descriptions : ['', '', '', ''],
-      ts: typeof draft.ts === 'number' ? draft.ts : Date.now()
-    } as CreateDraft));
+    localStorage.setItem(
+      DRAFT_KEY,
+      JSON.stringify({
+        title: draft.title ?? '',
+        author: draft.author ?? '',
+        groups: Array.isArray(draft.groups) ? draft.groups : [[], [], [], []],
+        descriptions: Array.isArray(draft.descriptions) ? draft.descriptions : ['', '', '', ''],
+        ts: typeof draft.ts === 'number' ? draft.ts : Date.now()
+      } as CreateDraft)
+    );
   } catch {}
 }
 function localLoadDraft(): CreateDraft | null {
@@ -87,12 +90,15 @@ function localLoadDraft(): CreateDraft | null {
 }
 function localClearDraft() {
   if (!browser) return;
-  try { localStorage.removeItem(DRAFT_KEY); } catch {}
+  try {
+    localStorage.removeItem(DRAFT_KEY);
+  } catch {}
 }
 
 /* =========================
  * Firestore packing helpers
  * =======================*/
+// numbers → pack/unpack for Firestore
 function packFoundIndices(found?: number[][]): { items: number[] }[] {
   if (!Array.isArray(found)) return [];
   return found.map((arr) => (Array.isArray(arr) ? { items: arr } : { items: [] }));
@@ -101,7 +107,25 @@ function unpackFoundIndices(raw: unknown): number[][] {
   if (Array.isArray(raw)) {
     if (raw.length === 0) return [];
     if (Array.isArray(raw[0])) return raw as number[][];
-    return (raw as any[]).map((o) => (Array.isArray((o as any)?.items) ? ((o as any).items as number[]) : []));
+    return (raw as any[]).map((o) =>
+      Array.isArray((o as any)?.items) ? ((o as any).items as number[]) : []
+    );
+  }
+  return [];
+}
+
+// strings → pack/unpack for Firestore (FIX FOR NESTED ARRAYS)
+function packFoundIds(found?: string[][]): { items: string[] }[] {
+  if (!Array.isArray(found)) return [];
+  return found.map((arr) => (Array.isArray(arr) ? { items: arr } : { items: [] }));
+}
+function unpackFoundIds(raw: unknown): string[][] {
+  if (Array.isArray(raw)) {
+    if (raw.length === 0) return [];
+    if (Array.isArray(raw[0])) return raw as string[][];
+    return (raw as any[]).map((o) =>
+      Array.isArray((o as any)?.items) ? ((o as any).items as string[]) : []
+    );
   }
   return [];
 }
@@ -170,9 +194,15 @@ function deepSanitize(value: any): any {
 /* =========================
  * Paths
  * =======================*/
-function userDoc(uid: string) { return doc(db, 'users', uid); }
-function runDoc(uid: string, puzzleId: string) { return doc(db, 'users', uid, 'runs', puzzleId); }
-function createDraftDoc(uid: string) { return doc(db, 'users', uid, 'drafts', 'create'); }
+function userDoc(uid: string) {
+  return doc(db, 'users', uid);
+}
+function runDoc(uid: string, puzzleId: string) {
+  return doc(db, 'users', uid, 'runs', puzzleId);
+}
+function createDraftDoc(uid: string) {
+  return doc(db, 'users', uid, 'drafts', 'create');
+}
 
 /* =========================
  * RUNS: save/load/clear (+ hybrid)
@@ -181,13 +211,17 @@ export async function saveRun(puzzleId: string, snapshot: RunSnapshot) {
   // Always persist locally for drawer + instant resume
   localSaveRun(puzzleId, snapshot);
 
+  console.debug('[persist:saveRun] incoming', { puzzleId, snapshot }); // 🔎
+
   if (!browser) return;
   const user = await ensureUser(); // Firestore rules require auth for runs
   if (!user) return;
 
   const packedRun = {
     ...snapshot.run,
-    foundIndices: packFoundIndices(snapshot.run?.foundIndices)
+    // pack nested arrays so Firestore accepts them
+    foundIndices: packFoundIndices(snapshot.run?.foundIndices),
+    foundIds: packFoundIds(snapshot.run?.foundIds)
   };
 
   const payload = deepSanitize({
@@ -204,26 +238,28 @@ export async function saveRun(puzzleId: string, snapshot: RunSnapshot) {
     lastActiveUpdatedAt: new Date()
   });
 
+  console.debug('[persist:saveRun] payload', { puzzleId, payload }); // 🔎
+
   try {
     await Promise.all([
       setDoc(runDoc(user.uid, puzzleId), payload, { merge: true }),
       setDoc(userDoc(user.uid), userMeta, { merge: true })
     ]);
-  } catch {
-    // swallow; local copy already exists
+    console.debug('[persist:saveRun] success', { puzzleId }); // 🔎
+  } catch (e) {
+    console.warn('[persist:saveRun] Firestore write failed:', e); // 🔎
   }
 }
 
 export async function loadRun(puzzleId: string): Promise<RunSnapshot | null> {
   if (!browser) return localLoadRun(puzzleId);
 
-  // Try cloud first (if signed in)
   let cloud: RunSnapshot | null = null;
   const user = await ensureUser(); // don't create anon here for runs
   if (user) {
     try {
       const snap = await getDoc(runDoc(user.uid, puzzleId));
-           if (snap.exists()) {
+      if (snap.exists()) {
         const data = snap.data() as any;
         const rawRun = data.run ?? {};
         cloud = {
@@ -238,19 +274,21 @@ export async function loadRun(puzzleId: string): Promise<RunSnapshot | null> {
               : [],
             foundIndices: unpackFoundIndices(rawRun?.foundIndices),
 
-            // ✅ NEW, backward‑compatible
+            // Shuffle-safe (backward-compatible)
             selectedIds: Array.isArray(rawRun?.selectedIds)
               ? (rawRun.selectedIds as string[])
               : [],
-            foundIds: Array.isArray(rawRun?.foundIds)
-              ? (rawRun.foundIds as string[][])
-              : []
+            foundIds: unpackFoundIds(rawRun?.foundIds)
           }
         };
+        console.debug('[persist:loadRun] cloud', { puzzleId, cloud }); // 🔎
+      } else {
+        console.debug('[persist:loadRun] no cloud doc', { puzzleId }); // 🔎
       }
-    } catch { /* ignore */ }
+    } catch (e) {
+      console.warn('[persist:loadRun] Firestore read failed:', e); // 🔎
+    }
   }
-
 
   if (cloud) {
     // keep local in sync with cloud
@@ -259,18 +297,28 @@ export async function loadRun(puzzleId: string): Promise<RunSnapshot | null> {
   }
 
   // Fallback to local
-  return localLoadRun(puzzleId);
+  const local = localLoadRun(puzzleId);
+  if (local) console.debug('[persist:loadRun] local', { puzzleId, local }); // 🔎
+  return local;
 }
 
 export async function clearRun(puzzleId: string) {
   // mark locally as deleted to hide from drawer
-  localSaveRun(puzzleId, { ts: Date.now(), run: { completed: false, title: '', author: '', moves: 0, selectedIndices: [], foundIndices: [] } });
+  localSaveRun(puzzleId, {
+    ts: Date.now(),
+    run: { completed: false, title: '', author: '', moves: 0, selectedIndices: [], foundIndices: [] }
+  });
 
   if (!browser) return;
   const user = await ensureUser();
   if (!user) return;
   const payload = deepSanitize({ deleted: true, updatedAt: new Date() });
-  try { await setDoc(runDoc(user.uid, puzzleId), payload, { merge: true }); } catch {}
+  try {
+    await setDoc(runDoc(user.uid, puzzleId), payload, { merge: true });
+    console.debug('[persist:clearRun] success', { puzzleId }); // 🔎
+  } catch (e) {
+    console.warn('[persist:clearRun] Firestore write failed:', e); // 🔎
+  }
 }
 
 export async function getLastActive(): Promise<string | null> {
@@ -278,14 +326,16 @@ export async function getLastActive(): Promise<string | null> {
   const user = await ensureUser();
   if (!user) return null;
   const d = await getDoc(userDoc(user.uid));
-  return d.exists() ? ((d.data() as any)?.lastActive ?? null) : null;
+  const v = d.exists() ? ((d.data() as any)?.lastActive ?? null) : null;
+  console.debug('[persist:getLastActive]', v); // 🔎
+  return v;
 }
 
 /* =========================
  * CREATE DRAFTS: save/load/clear (+ hybrid, allow anonymous)
  * =======================*/
 export async function saveCreateDraft(draft: CreateDraft): Promise<void> {
-  // Always save locally so drafts persist pre‑auth
+  // Always save locally so drafts persist pre-auth
   localSaveDraft(draft);
 
   if (!browser) return;
@@ -303,12 +353,13 @@ export async function saveCreateDraft(draft: CreateDraft): Promise<void> {
 
   try {
     await setDoc(createDraftDoc(user.uid), deepSanitize(safe), { merge: true });
-  } catch {
-    // keep going; local copy exists
+    console.debug('[persist:saveCreateDraft] success'); // 🔎
+  } catch (e) {
+    console.warn('[persist:saveCreateDraft] Firestore write failed:', e); // 🔎
   }
 }
 
-export async function loadCreateDraft(): Promise<CreateDraft | null> {
+export async function loadCreateDraft(): CreateDraft | null {
   if (!browser) return localLoadDraft();
 
   // Try cloud (create anon if needed so it always works)
@@ -327,13 +378,18 @@ export async function loadCreateDraft(): Promise<CreateDraft | null> {
         };
         // sync local for instant restore
         localSaveDraft(draft);
+        console.debug('[persist:loadCreateDraft] cloud', draft); // 🔎
         return draft;
       }
-    } catch { /* ignore */ }
+    } catch (e) {
+      console.warn('[persist:loadCreateDraft] Firestore read failed:', e); // 🔎
+    }
   }
 
   // Fallback to local
-  return localLoadDraft();
+  const local = localLoadDraft();
+  if (local) console.debug('[persist:loadCreateDraft] local', local); // 🔎
+  return local;
 }
 
 export async function clearCreateDraft(): Promise<void> {
@@ -341,7 +397,13 @@ export async function clearCreateDraft(): Promise<void> {
   if (!browser) return;
   const user = await ensureUser({ allowAnonymous: true });
   if (!user) return;
-  try { await deleteDoc(createDraftDoc(user.uid)); } catch {}
+  try {
+    await deleteDoc(createDraftDoc(user.uid));
+    console.debug('[persist:clearCreateDraft] success'); // 🔎
+  } catch (e) {
+    console.warn('[persist:clearCreateDraft] Firestore delete failed:', e); // 🔎
+  }
 }
+
 
 

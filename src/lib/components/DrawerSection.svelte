@@ -7,7 +7,7 @@
 
 <button
   type="button"
-  class="w-full flex items-center justify-between font-semibold px-2 py-2 rounded hover:bg-slate-50"
+  class="btn btn-ghost w-full justify-between px-2 py-2 font-semibold"
   on:click={() => (collapsed = !collapsed)}
   aria-expanded={!collapsed}
 >
@@ -15,8 +15,21 @@
     {#if icon}<span aria-hidden="true">{@html icon}</span>{/if}
     {title}
   </span>
-  <svg class={`transition-transform ${collapsed ? '' : 'rotate-90'}`} width="18" height="18" viewBox="0 0 24 24" fill="none">
-    <path d="M8 5l8 7-8 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <svg
+    class={`transition-transform ${collapsed ? '' : 'rotate-90'}`}
+    width="18"
+    height="18"
+    viewBox="0 0 24 24"
+    fill="none"
+    aria-hidden="true"
+  >
+    <path
+      d="M8 5l8 7-8 7"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
   </svg>
 </button>
 

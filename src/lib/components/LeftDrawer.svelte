@@ -34,8 +34,15 @@
   }
 </script>
 
-<aside class={`${open ? 'block' : 'hidden'} w-72 shrink-0`} id="left-drawer">
-  <div class="sticky top-[4.25rem] h-[calc(100vh-4.25rem-1rem)] overflow-y-auto border rounded-lg p-3 bg-white drawer-root">
+<aside
+  id="left-drawer"
+  role="complementary"
+  aria-label="Sidebar"
+  class={`${open ? 'block' : 'hidden'} w-72 shrink-0`}
+>
+  <div
+    class="drawer-root sticky top-[4.25rem] h-[calc(100vh-4.25rem-1rem)] overflow-y-auto p-3 glass"
+  >
     <!-- Tutorial -->
     <div class="mb-4">
       <DrawerSection title="Tutorial" bind:collapsed={collapsedTutorial}>
@@ -93,4 +100,5 @@
     display: none;
   }
 </style>
+
 

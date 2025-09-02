@@ -1,20 +1,72 @@
 /* Tailwind v4 entry */
 @import "tailwindcss";
 
+/* Base */
+html, body { height: 100%; }
+body { color: var(--text); }
+
+/* ===================== THEME TOKENS ===================== */
+:root {
+  /* Text */
+  --text: #000;                    /* ⬅️ all default text is black */
+  --muted: rgb(51 65 85);
+
+  /* Page / surfaces (set your page bg via layout class bg-gray-600) */
+  --panel-bg:      rgb(107 114 128);      /* gray-500 (drawer) */
+  --panel-bg-soft: rgb(107 114 128 / 0.90);
+  --panel-border:  rgb(75 85 99);         /* gray-600 */
+
+  /* Cards / Banner / Tiles */
+  --card-bg:       rgb(156 163 175);      /* gray-400 */
+  --tile-bg:       rgb(156 163 175);      /* gray-400 */
+  --tile-hover:    rgb(209 213 219);      /* gray-300 */
+  --tile-border:   rgb(107 114 128);      /* gray-500 */
+  --tile-selected: rgb(20 184 166);       /* teal-500 */
+
+  /* Buttons — teal everywhere, text is black */
+  --brand:         rgb(20 184 166);       /* teal-500 */
+  --brand-600:     rgb(13 148 136);       /* teal-600 */
+  --brand-700:     rgb(15 118 110);       /* teal-700 */
+  --brand-contrast:#000;                  /* ⬅️ button text = black */
+
+  /* Secondary uses brand as well */
+  --accent:        var(--brand);
+  --accent-700:    var(--brand-700);
+
+  /* Danger */
+  --danger:        rgb(239 68 68);        /* red-500 */
+  --danger-700:    rgb(220 38 38);        /* red-600 */
+}
+
+/* Scope-only overrides for the drawer (LeftDrawer.svelte wrapper uses .drawer-theme) */
+.drawer-theme {
+  --panel-bg:      rgb(107 114 128);      /* gray-500 */
+  --panel-bg-soft: rgb(107 114 128 / 0.90);
+  --panel-border:  rgb(75 85 99);         /* gray-600 */
+}
+
 /* ---------- App component styles (no @apply) ---------- */
 
-/* Soft glass card used behind the auth header */
+/* Soft glass card (drawer/header) — inherits black text */
 .glass {
-  /* visual surface */
-  background-color: rgba(255, 255, 255, 0.70);
-  backdrop-filter: blur(12px);          /* equivalent to backdrop-blur-md */
-  -webkit-backdrop-filter: blur(12px);  /* Safari */
-  border: 1px solid rgba(226, 232, 240, 0.75); /* slate-200-ish */
+  background-color: var(--panel-bg-soft);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--panel-border);
   border-radius: 0.75rem; /* rounded-xl */
   box-shadow:
     0 1px 2px rgba(0,0,0,0.04),
-    0 2px 8px rgba(0,0,0,0.06); /* soft shadow */
+    0 2px 8px rgba(0,0,0,0.06);
 }
+
+/* App header (match drawer background) */
+header,
+.header-bar {
+  background-color: var(--panel-bg);   /* gray-500, same as drawer */
+  color: #000;                         /* text black */
+  border-bottom: 1px solid var(--panel-border);
+}
+
 
 /* Generic buttons */
 .btn {
@@ -27,43 +79,54 @@
   font-weight: 500;
   transition: transform 150ms ease-out, opacity 150ms ease-out, box-shadow 150ms ease-out, background-color 150ms ease-out;
 }
-.btn:active {
-  transform: scale(0.98);
-}
+.btn:active { transform: scale(0.98); }
+
+/* Focus ring uses teal */
 .btn:focus {
   outline: none;
-  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.3); /* focus ring emerald-ish */
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--brand) 30%, transparent);
 }
 
-/* Primary (emerald gradient) */
+/* Primary (teal gradient) */
 .btn-primary {
-  color: #fff;
-  background-image: linear-gradient(to right, rgb(5, 150, 105), rgb(16, 185, 129));
+  color: var(--brand-contrast) !important;  /* ⬅️ black */
+  background-image: linear-gradient(to right, var(--brand-600), var(--brand));
   box-shadow: 0 1px 2px rgba(0,0,0,0.04), 0 2px 8px rgba(0,0,0,0.08);
 }
 .btn-primary:hover {
-  background-image: linear-gradient(to right, rgb(16, 185, 129), rgb(52, 211, 153));
+  background-image: linear-gradient(
+    to right,
+    var(--brand),
+    color-mix(in oklab, var(--brand) 70%, #ffffff)
+  );
 }
 
-/* Secondary (indigo) */
+/* Secondary (solid teal) */
 .btn-secondary {
-  color: #fff;
-  background-color: rgb(79, 70, 229);
+  color: var(--brand-contrast) !important;  /* ⬅️ black */
+  background-color: var(--brand);
   box-shadow: 0 1px 2px rgba(0,0,0,0.04), 0 2px 8px rgba(0,0,0,0.08);
 }
-.btn-secondary:hover {
-  background-color: rgb(99, 102, 241);
-}
+.btn-secondary:hover { background-color: var(--brand-700); }
 
 /* Ghost / soft button */
 .btn-ghost {
-  color: rgb(51, 65, 85); /* slate-700 */
-  background-color: rgba(255, 255, 255, 0.60);
-  border: 1px solid rgba(226, 232, 240, 0.70);
+  color: #000 !important;                           /* ⬅️ black text */
+  background-color: rgba(255, 255, 255, 0.20);
+  border: 1px solid color-mix(in oklab, var(--panel-border) 85%, transparent);
 }
-.btn-ghost:hover {
-  background-color: #ffffff;
+.btn-ghost:hover { background-color: rgba(255, 255, 255, 0.30); }
+
+/* Danger variant */
+.btn-danger {
+  color: #000 !important;                            /* ⬅️ black on red */
+  background-color: var(--danger);
+  box-shadow: 0 1px 2px rgba(0,0,0,0.04), 0 2px 8px rgba(0,0,0,0.08);
 }
+.btn-danger:hover { background-color: var(--danger-700); }
+
+/* Helpful disabled state across all .btn variants */
+.btn:disabled { opacity: 0.6; pointer-events: none; }
 
 /* Tiny pill for “Signed in as …” */
 .chip {
@@ -75,7 +138,7 @@
   font-size: 0.75rem; /* text-xs */
   font-weight: 500;
   background-color: rgb(241, 245, 249); /* slate-100 */
-  color: rgb(51, 65, 85); /* slate-700 */
+  color: #000;                           /* ⬅️ black */
 }
 
 /* Subtle ring for avatar */
@@ -89,10 +152,70 @@
 
 /* Banner used above the board */
 .board-banner {
-  background-color: rgb(254, 252, 232); /* yellow-50 */
-  border: 1px solid rgb(254, 240, 138);  /* yellow-200 */
-  border-radius: 0.5rem; /* rounded-lg */
-  padding: 0.75rem;      /* p-3 */
+  background-color: var(--card-bg);      /* gray-400 */
+  border: 1px solid var(--panel-border);
+  border-radius: 0.5rem;                  /* rounded-lg */
+  padding: 0.75rem;                       /* p-3 */
   box-shadow: 0 1px 2px rgba(0,0,0,0.04);
 }
+
+/* ---- App-wide form controls ---- */
+.input {
+  width: 100%;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;                  /* rounded-lg */
+  border: 1px solid rgb(226, 232, 240);   /* slate-200 */
+  background-color: #fff;
+  font-size: 0.95rem;
+  transition: box-shadow .15s ease, border-color .15s ease;
+}
+.input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 25%, transparent);
+}
+/* Also make textareas using .input feel right */
+textarea.input { min-height: 5.5rem; }
+
+/* Simple card surface */
+.card {
+  background: var(--card-bg);             /* gray-400 */
+  border: 1px solid var(--panel-border);
+  border-radius: 0.75rem;                 /* rounded-xl */
+  box-shadow: 0 1px 2px rgba(0,0,0,0.04);
+  padding: 0.75rem;                       /* p-3 */
+}
+
+/* ---- Puzzle tile (WordCard) ---- */
+.tile {
+  user-select: none;
+  width: 100%;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--tile-border);   /* gray-500 */
+  border-radius: 0.5rem;                  /* rounded-lg */
+  background: var(--tile-bg);             /* gray-400 */
+  transition: transform .12s ease, box-shadow .12s ease, background-color .12s ease;
+  cursor: pointer;
+  color: #000;                            /* ⬅️ ensure base tile text is black */
+}
+.tile:hover { background: var(--tile-hover); }     /* gray-300 */
+.tile:active { transform: scale(0.985); }
+
+/* Selected & disabled states */
+.tile.is-selected {
+  color: #000 !important;                 /* ⬅️ keep black text even when selected */
+  background: var(--tile-selected);       /* teal-500 */
+  border-color: var(--tile-selected);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--tile-selected) 25%, transparent);
+}
+.tile.is-disabled,
+.tile[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+/* ===================== FORCE BLACK TEXT (final override) ===================== */
+html, body, :root { color: #000 !important; }
+* { color: #000 !important; }
 

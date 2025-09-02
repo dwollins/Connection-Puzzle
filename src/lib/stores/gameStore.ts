@@ -13,6 +13,10 @@ export const correctGroups: Writable<string[][]> = writable<string[][]>([
   ['car', 'bus', 'bike', 'train']
 ]);
 
+// 🔹 NEW: a tiny “signal” store that bumps every time a tile toggles.
+// GameBoard will subscribe to this to flush a save immediately on click.
+export const selectionTouch: Writable<number> = writable(0);
+
 export type RunMeta = {
   puzzleId: string;
   title?: string;
@@ -122,3 +126,4 @@ export function restoreState(puzzleId: string): boolean {
     return false;
   }
 }
+

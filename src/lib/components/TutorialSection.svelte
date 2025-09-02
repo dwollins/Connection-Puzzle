@@ -49,7 +49,7 @@
       onOpenCreate?.(); // uncollapse the Create section in the drawer
       const draft = getTutorialDraft();
 
-      // Ask the Create form to animate‑type the tutorial, submit, and return the new puzzle id
+      // Ask the Create form to animate-type the tutorial, submit, and return the new puzzle id
       const newId = await form?.runTutorial?.(draft);
       if (!newId) return;
 
@@ -67,7 +67,7 @@
     <label class="sr-only" for="tutorial-select">Choose a tutorial</label>
     <select
       id="tutorial-select"
-      class="border rounded px-2 py-1 w-full"
+      class="input"
       bind:value={tutorialKey}
       aria-label="Choose a tutorial"
     >
@@ -77,11 +77,12 @@
 
   <button
     type="button"
-    class="bg-indigo-600 text-white px-3 py-2 rounded hover:bg-indigo-700"
+    class="btn btn-secondary"
     on:click={startTutorial}
   >
     Start tutorial
   </button>
 </div>
+
 
 
